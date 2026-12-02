@@ -1,0 +1,325 @@
+diff --git a/README.md b/README.md
+index 438f691..de51cec 100644
+--- a/README.md
++++ b/README.md
+@@ -47,6 +47,19 @@ Assistant `config/custom_components/` folder, then restart Home Assistant.
+ 2. Enter the bulb's IP and a friendly name.
+ 3. The integration probes the bulb on TCP `:5577` and creates a light entity.
+ 
++### Changing a bulb's IP address
++
++If the bulb's IP changes (DHCP lease expiry, router reboot, ...), you do not
++need to remove and re-add it:
++
++1. **Settings → Devices & Services → Briturn**.
++2. Click the ⋮ menu next to the bulb's entry → **Reconfigure**.
++3. Enter the new IP. The integration checks the bulb answers there, then
++   reloads. The entity, its history, automations and dashboards are kept.
++
++Requires Home Assistant 2024.11 or newer. To stop the address changing in the
++first place, give the bulb a DHCP reservation in your router.
++
+ ## How it works
+ 
+ Commands (every frame ends in an 8-bit sum-of-prior-bytes checksum):
+diff --git a/custom_components/briturn/config_flow.py b/custom_components/briturn/config_flow.py
+index d4d7094..b4d8ba8 100644
+--- a/custom_components/briturn/config_flow.py
++++ b/custom_components/briturn/config_flow.py
+@@ -1,4 +1,8 @@
+-"""Config flow: user enters the bulb's IP and a friendly name."""
++"""Config flow: user enters the bulb's IP and a friendly name.
++
++A reconfigure step lets the IP be changed later (DHCP lease change, router
++reboot, ...) without removing and re-adding the bulb.
++"""
+ from __future__ import annotations
+ 
+ from typing import Any
+@@ -13,6 +17,15 @@ from .const import DEFAULT_NAME, DOMAIN
+ from .protocol import async_query_state
+ 
+ 
++async def _async_probe(host: str) -> bool:
++    """Return True if a Zengge/Briturn bulb answers the state query at host."""
++    try:
++        state = await async_query_state(host)
++    except (OSError, TimeoutError):
++        return False
++    return state is not None
++
++
+ class BriturnConfigFlow(ConfigFlow, domain=DOMAIN):
+     VERSION = 1
+ 
+@@ -53,3 +66,46 @@ class BriturnConfigFlow(ConfigFlow, domain=DOMAIN):
+             ),
+             errors=errors,
+         )
++
++    async def async_step_reconfigure(
++        self, user_input: dict[str, Any] | None = None
++    ) -> FlowResult:
++        """Change the IP address of an already-configured bulb."""
++        entry = self._get_reconfigure_entry()
++        errors: dict[str, str] = {}
++
++        if user_input is not None:
++            host = user_input[CONF_HOST].strip()
++
++            # Don't let two entries point at the same bulb.
++            for other in self._async_current_entries(include_ignore=False):
++                if other.entry_id == entry.entry_id:
++                    continue
++                if host in (other.unique_id, other.data.get(CONF_HOST)):
++                    return self.async_abort(reason="already_configured")
++
++            if await _async_probe(host):
++                # The entry's unique_id is the host, so keep it in step with
++                # the new address. Entity/device ids are based on entry_id and
++                # are unaffected, so history, automations and dashboards keep
++                # working.
++                return self.async_update_reload_and_abort(
++                    entry,
++                    unique_id=host,
++                    data_updates={CONF_HOST: host},
++                )
++            errors["base"] = "cannot_connect"
++
++        return self.async_show_form(
++            step_id="reconfigure",
++            data_schema=vol.Schema(
++                {
++                    vol.Required(
++                        CONF_HOST,
++                        default=(user_input or {}).get(CONF_HOST, entry.data[CONF_HOST]),
++                    ): str,
++                }
++            ),
++            description_placeholders={"name": entry.title},
++            errors=errors,
++        )
+diff --git a/custom_components/briturn/strings.json b/custom_components/briturn/strings.json
+index 97c4c42..d7ac107 100644
+--- a/custom_components/briturn/strings.json
++++ b/custom_components/briturn/strings.json
+@@ -8,13 +8,21 @@
+           "host": "IP address",
+           "name": "Name"
+         }
++      },
++      "reconfigure": {
++        "title": "Change the IP address of {name}",
++        "description": "Enter the bulb's new LAN IP address, e.g. after its DHCP lease changed or the router rebooted. Tip: giving the bulb a DHCP reservation in your router stops this happening again.",
++        "data": {
++          "host": "IP address"
++        }
+       }
+     },
+     "error": {
+       "cannot_connect": "Could not reach a Briturn/Zengge bulb on TCP :5577 at that IP."
+     },
+     "abort": {
+-      "already_configured": "This bulb is already configured."
++      "already_configured": "This bulb is already configured.",
++      "reconfigure_successful": "The bulb's IP address was updated."
+     }
+   }
+ }
+diff --git a/custom_components/briturn/translations/en.json b/custom_components/briturn/translations/en.json
+index 97c4c42..d7ac107 100644
+--- a/custom_components/briturn/translations/en.json
++++ b/custom_components/briturn/translations/en.json
+@@ -8,13 +8,21 @@
+           "host": "IP address",
+           "name": "Name"
+         }
++      },
++      "reconfigure": {
++        "title": "Change the IP address of {name}",
++        "description": "Enter the bulb's new LAN IP address, e.g. after its DHCP lease changed or the router rebooted. Tip: giving the bulb a DHCP reservation in your router stops this happening again.",
++        "data": {
++          "host": "IP address"
++        }
+       }
+     },
+     "error": {
+       "cannot_connect": "Could not reach a Briturn/Zengge bulb on TCP :5577 at that IP."
+     },
+     "abort": {
+-      "already_configured": "This bulb is already configured."
++      "already_configured": "This bulb is already configured.",
++      "reconfigure_successful": "The bulb's IP address was updated."
+     }
+   }
+ }
+diff --git a/hacs.json b/hacs.json
+index 653f7b0..6d43dc6 100644
+--- a/hacs.json
++++ b/hacs.json
+@@ -1,5 +1,5 @@
+ {
+   "name": "Briturn",
+   "render_readme": true,
+-  "homeassistant": "2024.1.0"
++  "homeassistant": "2024.11.0"
+ }
+diff --git a/pytest.ini b/pytest.ini
+new file mode 100644
+index 0000000..b8ffd06
+--- /dev/null
++++ b/pytest.ini
+@@ -0,0 +1,4 @@
++[pytest]
++asyncio_mode = auto
++testpaths = tests
++asyncio_default_fixture_loop_scope = function
+diff --git a/tests/__init__.py b/tests/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000..cbac28f
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,6 @@
++import pytest
++
++
++@pytest.fixture(autouse=True)
++def auto_enable_custom_integrations(enable_custom_integrations):
++    yield
+diff --git a/tests/test_reconfigure.py b/tests/test_reconfigure.py
+new file mode 100644
+index 0000000..df14fc2
+--- /dev/null
++++ b/tests/test_reconfigure.py
+@@ -0,0 +1,128 @@
++"""Tests for changing a bulb's IP via the reconfigure flow."""
++from unittest.mock import patch
++
++from homeassistant.config_entries import ConfigEntryState
++from homeassistant.core import HomeAssistant
++from homeassistant.data_entry_flow import FlowResultType
++from pytest_homeassistant_custom_component.common import MockConfigEntry
++
++from custom_components.briturn.const import DOMAIN
++from custom_components.briturn.protocol import BulbState
++
++OK_STATE = BulbState(True, 255, False, (0, 0, 0), 255, 0)
++QUERY = "custom_components.briturn.{}.async_query_state"
++
++
++def _entry(host: str, name: str = "Lamp") -> MockConfigEntry:
++    return MockConfigEntry(
++        domain=DOMAIN, unique_id=host, title=name, data={"host": host, "name": name}
++    )
++
++
++async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
++    entry.add_to_hass(hass)
++    with patch(QUERY.format("light"), return_value=OK_STATE):
++        await hass.config_entries.async_setup(entry.entry_id)
++        await hass.async_block_till_done()
++
++
++async def test_reconfigure_updates_host(hass: HomeAssistant) -> None:
++    entry = _entry("192.168.1.10")
++    await _setup(hass, entry)
++    assert entry.state is ConfigEntryState.LOADED
++
++    result = await entry.start_reconfigure_flow(hass)
++    assert result["type"] is FlowResultType.FORM
++    assert result["step_id"] == "reconfigure"
++
++    with patch(QUERY.format("config_flow"), return_value=OK_STATE), patch(
++        QUERY.format("light"), return_value=OK_STATE
++    ):
++        result = await hass.config_entries.flow.async_configure(
++            result["flow_id"], {"host": "192.168.1.99"}
++        )
++        await hass.async_block_till_done()
++
++    assert result["type"] is FlowResultType.ABORT
++    assert result["reason"] == "reconfigure_successful"
++    assert entry.data["host"] == "192.168.1.99"
++    assert entry.data["name"] == "Lamp"
++    assert entry.unique_id == "192.168.1.99"
++    assert entry.state is ConfigEntryState.LOADED
++    # The reloaded entity must talk to the new address.
++    assert hass.data[DOMAIN][entry.entry_id]["host"] == "192.168.1.99"
++
++
++async def test_reconfigure_entity_uses_new_host(hass: HomeAssistant) -> None:
++    entry = _entry("192.168.1.10")
++    await _setup(hass, entry)
++    seen: list[str] = []
++
++    async def fake_query(host, *a, **k):
++        seen.append(host)
++        return OK_STATE
++
++    result = await entry.start_reconfigure_flow(hass)
++    with patch(QUERY.format("config_flow"), side_effect=fake_query), patch(
++        QUERY.format("light"), side_effect=fake_query
++    ):
++        await hass.config_entries.flow.async_configure(
++            result["flow_id"], {"host": "10.0.0.5"}
++        )
++        await hass.async_block_till_done()
++
++    assert seen and all(h == "10.0.0.5" for h in seen)
++
++
++async def test_reconfigure_cannot_connect(hass: HomeAssistant) -> None:
++    entry = _entry("192.168.1.10")
++    await _setup(hass, entry)
++
++    result = await entry.start_reconfigure_flow(hass)
++    with patch(QUERY.format("config_flow"), side_effect=OSError):
++        result = await hass.config_entries.flow.async_configure(
++            result["flow_id"], {"host": "192.168.1.99"}
++        )
++
++    assert result["type"] is FlowResultType.FORM
++    assert result["errors"] == {"base": "cannot_connect"}
++    assert entry.data["host"] == "192.168.1.10"
++
++
++async def test_reconfigure_rejects_host_of_other_bulb(hass: HomeAssistant) -> None:
++    entry = _entry("192.168.1.10", "A")
++    other = _entry("192.168.1.11", "B")
++    other.add_to_hass(hass)
++    await _setup(hass, entry)
++
++    result = await entry.start_reconfigure_flow(hass)
++    with patch(QUERY.format("config_flow"), return_value=OK_STATE):
++        result = await hass.config_entries.flow.async_configure(
++            result["flow_id"], {"host": "192.168.1.11"}
++        )
++
++    assert result["type"] is FlowResultType.ABORT
++    assert result["reason"] == "already_configured"
++    assert entry.data["host"] == "192.168.1.10"
++
++
++async def test_old_ip_can_be_added_again_after_reconfigure(hass: HomeAssistant) -> None:
++    entry = _entry("192.168.1.10")
++    await _setup(hass, entry)
++    result = await entry.start_reconfigure_flow(hass)
++    with patch(QUERY.format("config_flow"), return_value=OK_STATE), patch(
++        QUERY.format("light"), return_value=OK_STATE
++    ):
++        await hass.config_entries.flow.async_configure(
++            result["flow_id"], {"host": "192.168.1.99"}
++        )
++        await hass.async_block_till_done()
++
++        # DHCP hands the old address to a different bulb; adding it must work.
++        result = await hass.config_entries.flow.async_init(
++            DOMAIN, context={"source": "user"}
++        )
++        result = await hass.config_entries.flow.async_configure(
++            result["flow_id"], {"host": "192.168.1.10", "name": "New bulb"}
++        )
++    assert result["type"] is FlowResultType.CREATE_ENTRY
